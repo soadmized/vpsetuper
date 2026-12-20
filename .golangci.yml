@@ -1,0 +1,118 @@
+version: "2"
+
+linters:
+  default: all
+  disable:
+    - mnd
+    - paralleltest
+    - revive
+    - tagalign
+    - varnamelen
+#    - noinlineerr
+#    - cyclop
+#    - exhaustruct
+#    - funcorder
+#    - funlen
+#    - godox
+    - err113
+    - iface
+    - ireturn
+#    - lll
+#    - modernize
+#    - staticcheck
+#    - testifylint
+    - testpackage
+    - gomoddirectives
+#    - recvcheck
+#    - exptostd
+#    - forbidigo
+#    - perfsprint
+  settings:
+    maintidx:
+      under: 10
+    funlen:
+      lines: 100
+    depguard:
+      rules:
+        main:
+          allow:
+            - $gostd
+            - github.com
+            - google.golang.org
+            - golang.org
+            - go.opentelemetry.io
+            - go.mongodb.org
+          deny:
+            - pkg: "emperror.dev/errors"
+              desc: should be replaced by "github.com/cockroachdb/errors"
+            - pkg: "github.com/pkg/errors"
+              desc: should be replaced by "github.com/cockroachdb/errors"
+            - pkg: "github.com/uber-go/multierr"
+              desc: should be replaced by "github.com/cockroachdb/errors"
+            - pkg: "go.uber.org/multierr"
+              desc: should be replaced by "github.com/cockroachdb/errors"
+    exhaustruct:
+      exclude:
+        - .+/cobra\.Command$
+    lll:
+      line-length: 140
+    misspell:
+      locale: US
+    revive:
+      rules:
+        - name: unexported-return
+          disabled: true
+    wrapcheck:
+      extra-ignore-sigs: [ "apperrors.NewDLQError(" ]
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    rules:
+      - linters:
+          - funlen
+        source: "^func (\\(.*\\) )?Test"
+      - linters:
+          - lll
+        source: '^//go:generate '
+      - linters:
+          - exhaustruct
+        path: cmd
+      - linters:
+          - dupl
+          - exhaustruct
+        path: .*_test.go$
+      - linters:
+          - nolintlint
+        path: cmd
+    paths: &excluded_paths
+      - .*trace_.*.go$
+      - .*mocks.*.go$
+      - .*.pb.go$
+      - vendor
+      - third_party$
+      - builtin$
+      - examples$
+
+formatters:
+  enable:
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com)
+  exclusions:
+    generated: lax
+    paths: *excluded_paths
+
+run:
+  build-tags:
+    - mock
+    - integration
+  timeout: 10m
+  modules-download-mode: mod
