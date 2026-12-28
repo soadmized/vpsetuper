@@ -10,7 +10,8 @@ linters:
     - varnamelen
 #    - noinlineerr
 #    - cyclop
-#    - exhaustruct
+    - exhaustruct
+    - exhaustruct_v5
 #    - funcorder
 #    - funlen
 #    - godox

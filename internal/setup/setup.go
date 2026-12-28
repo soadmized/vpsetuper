@@ -5,178 +5,148 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/user"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 
 	"github.com/cockroachdb/errors"
+	"github.com/soadmized/vpsetuper/internal/account"
+	"github.com/soadmized/vpsetuper/internal/apt"
+	"github.com/soadmized/vpsetuper/internal/command"
+	"github.com/soadmized/vpsetuper/internal/docker"
+	"github.com/soadmized/vpsetuper/internal/host"
+	"github.com/soadmized/vpsetuper/internal/hostname"
+	"github.com/soadmized/vpsetuper/internal/zsh"
 )
-
-type account struct {
-	Name   string
-	Home   string
-	UID    uint32
-	GID    uint32
-	Groups []uint32
-}
-
-type distribution struct {
-	id, codename, arch string
-}
-
-type setup struct {
-	run       runner
-	log       io.Writer
-	os        distribution
-	user      account
-	protected map[string]string
-	hostname  hostnameChange
-}
 
 func Run(ctx context.Context, username string, stdin *os.File, log io.Writer) error {
 	if runtime.GOOS != "linux" {
 		return errors.New("vpsetuper requires linux")
 	}
+
 	if os.Geteuid() != 0 {
 		return errors.New("run vpsetuper as root or through sudo")
 	}
-	target, err := findAccount(username)
+
+	distro, err := host.Detect(ctx, command.Run)
 	if err != nil {
-		return err
-	}
-	s := setup{run: systemRun, log: log, user: target}
-	if err := s.checkPlatform(ctx); err != nil {
 		return errors.Wrap(err, "host checks")
 	}
-	hostname, err := hostnameFromStdin(ctx, stdin, log)
-	if err != nil {
-		return errors.Wrap(err, "hostname input")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	lock, err := lockHost("/run/vpsetuper.lock")
+
+	lock, err := host.Lock("/run/vpsetuper.lock")
 	if err != nil {
 		return errors.Wrap(err, "host lock")
 	}
+
 	defer func() { _ = lock.Close() }()
-	return s.configure(ctx, hostname)
+
+	manager := apt.New(command.Run, distro.Arch)
+	recovery := docker.NewInstaller(command.Run, manager, distro, "", log)
+
+	recovered, err := recovery.Recover(ctx)
+	if err != nil || recovered {
+		return errors.Wrap(err, "resume docker replacement")
+	}
+
+	target, err := account.Resolve(username)
+	if err != nil {
+		return errors.Wrap(err, "resolve target account")
+	}
+
+	name, err := hostname.Read(ctx, stdin, log)
+	if err != nil {
+		return errors.Wrap(err, "hostname input")
+	}
+
+	engine := docker.NewInstaller(command.Run, manager, distro, target.Home, log)
+
+	return apply(ctx, manager, engine, target, name, log)
 }
 
-func (s *setup) configure(ctx context.Context, hostname string) error {
+func apply(ctx context.Context, manager *apt.Manager, engine *docker.Installer, target account.Account, name string, log io.Writer) error {
+	var hostnameChange hostname.Change
+
 	steps := []struct {
 		name string
-		run  func(context.Context) error
+		run  func() error
 	}{
-		{"Check package state and existing Docker installation", s.checkExisting},
-		{"Check Oh My Zsh configuration paths", func(ctx context.Context) error { return s.userProcess(ctx, "check") }},
-		{"Prepare the hostname configuration", func(ctx context.Context) error { return s.prepareHostname(ctx, hostname) }},
-		{"Install prerequisites", s.prerequisites},
-		{"Set hostname", func(ctx context.Context) error { return s.setHostname(ctx, hostname) }},
-		{"Configure Oh My Zsh", func(ctx context.Context) error { return s.userProcess(ctx, "apply") }},
-		{"Ensure Cron and Make are available", s.ensureTools},
-		{"Replace Docker Engine and Compose", s.replaceDocker},
-		{"Verify package versions", s.verifyPreserved},
+		{"Check package state and existing Docker installation", func() error { return checkExisting(ctx, manager, engine, log) }},
+		{"Check Oh My Zsh configuration paths", func() error { return zsh.Check(ctx, target, log) }},
+		{"Prepare the hostname configuration", func() error {
+			change, err := hostname.Prepare(ctx, command.Run, name)
+			if err != nil {
+				return errors.Wrap(err, "prepare hostname files")
+			}
+
+			hostnameChange = change
+
+			return nil
+		}},
+		{"Install prerequisites", func() error { return installPrerequisites(ctx, manager) }},
+		{"Set hostname", func() error { return hostnameChange.Apply(ctx, command.Run) }},
+		{"Configure Oh My Zsh", func() error { return zsh.Configure(ctx, target, log) }},
+		{"Ensure Cron and Make are available", func() error { return host.EnsureTools(ctx, command.Run, manager) }},
+		{"Replace Docker Engine and Compose", func() error { return engine.Replace(ctx) }},
+		{"Verify package versions", func() error { return manager.VerifyPreserved(ctx) }},
 	}
+
 	for _, step := range steps {
-		if err := ctx.Err(); err != nil {
-			return err
+		err := ctx.Err()
+		if err != nil {
+			return errors.Wrap(err, "configure host")
 		}
-		_, _ = fmt.Fprintln(s.log, step.name)
-		if err := step.run(ctx); err != nil {
+
+		_, _ = fmt.Fprintln(log, step.name)
+
+		err = step.run()
+		if err != nil {
 			return errors.Wrap(err, strings.ToLower(step.name))
 		}
 	}
-	_, _ = fmt.Fprintf(s.log, "Setup complete. Hostname: %s. Oh My Zsh account: %s.\n", hostname, s.user.Name)
+
+	_, _ = fmt.Fprintf(log, "Setup complete. Hostname: %s. Oh My Zsh account: %s.\n", name, target.Name)
+
 	return nil
 }
 
-func (s *setup) checkPlatform(ctx context.Context) error {
-	data, err := os.ReadFile("/etc/os-release")
+func checkExisting(ctx context.Context, manager *apt.Manager, engine *docker.Installer, log io.Writer) error {
+	err := manager.CheckState(ctx, log)
 	if err != nil {
-		return err
+		return errors.Wrap(err, "check package manager state")
 	}
-	release, err := parseOSRelease(string(data))
+
+	installed, err := manager.Installed(ctx)
 	if err != nil {
-		return err
+		return errors.Wrap(err, "list installed packages")
 	}
-	arch, err := s.run(ctx, command{name: "dpkg", args: []string{"--print-architecture"}})
+
+	err = host.ProtectTools(ctx, manager, installed)
 	if err != nil {
-		return err
+		return errors.Wrap(err, "identify existing cron and make packages")
 	}
-	release.arch = strings.TrimSpace(arch)
-	if release.arch != "amd64" && release.arch != "arm64" {
-		return errors.Errorf("unsupported apt architecture %q", release.arch)
-	}
-	s.os = release
-	manager, err := s.run(ctx, command{name: "systemctl", args: []string{"show", "--property=Version", "--value"}})
-	if err != nil {
-		return errors.Wrap(err, "a running systemd system manager is required")
-	}
-	if strings.TrimSpace(manager) == "" {
-		return errors.New("a running systemd system manager is required")
-	}
-	return nil
+
+	return errors.Wrap(engine.Check(ctx, installed), "inspect docker installation")
 }
 
-func parseOSRelease(text string) (distribution, error) {
-	supported := map[string]map[string]string{
-		"debian": {"12": "bookworm", "13": "trixie"},
-		"ubuntu": {"22.04": "jammy", "24.04": "noble", "26.04": "resolute"},
+func installPrerequisites(ctx context.Context, manager *apt.Manager) error {
+	installed, err := manager.Installed(ctx)
+	if err != nil {
+		return errors.Wrap(err, "list installed packages")
 	}
-	fields := make(map[string]string)
-	for line := range strings.SplitSeq(text, "\n") {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if ok && (key == "ID" || key == "VERSION_ID" || key == "VERSION_CODENAME") {
-			fields[key] = strings.Trim(strings.TrimSpace(value), "\"'")
-		}
-	}
-	id, version, codename := fields["ID"], fields["VERSION_ID"], fields["VERSION_CODENAME"]
-	if want := supported[id][version]; want == "" || want != codename {
-		return distribution{}, errors.Errorf("unsupported distribution %q %q (%q)", id, version, codename)
-	}
-	return distribution{id: id, codename: codename}, nil
-}
 
-func findAccount(name string) (account, error) {
-	fromSudo := name == "" && os.Getenv("SUDO_USER") != ""
-	if name == "" {
-		name = os.Getenv("SUDO_USER")
-		if name == "" {
-			name = "root"
+	var missing []string
+
+	for _, name := range []string{"ca-certificates", "curl", "git", "zsh"} {
+		if installed[name] == "" {
+			missing = append(missing, name)
 		}
 	}
-	entry, err := user.Lookup(name)
-	if err != nil {
-		return account{}, err
-	}
-	if fromSudo && entry.Uid != os.Getenv("SUDO_UID") {
-		return account{}, errors.Errorf("sudo account %q does not match the caller uid", name)
-	}
-	uid, err := strconv.ParseUint(entry.Uid, 10, 32)
-	if err != nil {
-		return account{}, err
-	}
-	gid, err := strconv.ParseUint(entry.Gid, 10, 32)
-	if err != nil {
-		return account{}, err
-	}
-	if !filepath.IsAbs(entry.HomeDir) || filepath.Clean(entry.HomeDir) == "/" {
-		return account{}, errors.Errorf("invalid home directory for %s", name)
-	}
-	groups, err := entry.GroupIds()
-	if err != nil {
-		return account{}, err
-	}
-	target := account{Name: entry.Username, Home: filepath.Clean(entry.HomeDir), UID: uint32(uid), GID: uint32(gid)}
-	for _, group := range groups {
-		id, err := strconv.ParseUint(group, 10, 32)
+
+	if len(missing) != 0 {
+		err := manager.Update(ctx)
 		if err != nil {
-			return account{}, err
+			return errors.Wrap(err, "update package indexes")
 		}
-		target.Groups = append(target.Groups, uint32(id))
 	}
-	return target, nil
+
+	return errors.Wrap(manager.InstallMissing(ctx, missing), "install missing prerequisites")
 }
