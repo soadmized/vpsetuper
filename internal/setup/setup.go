@@ -104,6 +104,7 @@ func apply(ctx context.Context, manager *apt.Manager, engine *docker.Installer, 
 	}
 
 	_, _ = fmt.Fprintf(log, "Setup complete. Hostname: %s. Oh My Zsh account: %s.\n", name, target.Name)
+	_, _ = fmt.Fprintln(log, "Run zsh as that account to start using the configured prompt.")
 
 	return nil
 }

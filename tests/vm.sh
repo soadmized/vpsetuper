@@ -57,10 +57,12 @@ check_result() {
             fail "$name does not resolve to 127.0.1.1"
     done
 
-    env -i HOME=/root USER=root LOGNAME=root PATH=/usr/bin:/bin zsh -ic '
+    env -i HOME=/root USER=root LOGNAME=root PATH=/usr/bin:/bin TERM=xterm-256color zsh -ic '
+        prompt=$(print -nP -- "$PROMPT")
         [[ $ZSH_THEME == alanpeabody && -r $ZSH/themes/alanpeabody.zsh-theme ]] &&
-        [[ $PATH == "$HOME/bin:$HOME/.local/bin:/usr/local/bin:"* ]]
-    ' </dev/null || fail "Unexpected Zsh theme or PATH"
+        [[ $PATH == "$HOME/bin:$HOME/.local/bin:/usr/local/bin:"* ]] &&
+        [[ $prompt == *"$(printf "\033[35m")"*"$(printf "\033[34m")"* ]]
+    ' </dev/null || fail "Unexpected Zsh theme, prompt colors or PATH"
 
     require_package cron
     require_package make
