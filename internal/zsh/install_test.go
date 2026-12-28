@@ -12,6 +12,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestBashrcWithGoPath(t *testing.T) {
+	t.Parallel()
+
+	const export = "export PATH=\"$PATH:$HOME/go/bin\"\n"
+
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "empty", want: export},
+		{name: "existing config", input: "alias ll='ls -l'\n", want: "alias ll='ls -l'\n\n" + export},
+		{name: "no final newline", input: "# custom", want: "# custom\n\n" + export},
+		{name: "already configured", input: export + "# custom\n", want: export + "# custom\n"},
+		{name: "commented export", input: "# " + export, want: "# " + export + "\n" + export},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, bashrcWithGoPath(tt.input))
+		})
+	}
+}
+
 func TestInstallOhMyZsh(t *testing.T) {
 	t.Parallel()
 

@@ -64,7 +64,7 @@ func runUserProcess(ctx context.Context, target account.Account, log io.Writer, 
 		_, _ = fmt.Fprint(log, out)
 	}
 
-	return errors.Wrap(err, "run oh my zsh setup as the selected user")
+	return errors.Wrap(err, "run shell setup as the selected user")
 }
 
 func RunUserProcess(ctx context.Context, action string) error {
@@ -83,7 +83,7 @@ func RunUserProcess(ctx context.Context, action string) error {
 		return command.Run(ctx, spec)
 	}
 
-	return configureZsh(ctx, entry.HomeDir, account.EffectiveUID(), action, run)
+	return configureShell(ctx, entry.HomeDir, account.EffectiveUID(), action, run)
 }
 
 type zshLayout struct {
@@ -93,17 +93,31 @@ type zshLayout struct {
 	rcChecks             []int
 }
 
-func configureZsh(ctx context.Context, home string, uid uint32, action string, run command.Runner) error {
+func configureShell(ctx context.Context, home string, uid uint32, action string, run command.Runner) error {
 	layout, err := inspectZsh(home, uid)
 	if err != nil {
 		return err
+	}
+
+	bashrc, err := fileutil.Read(filepath.Join(home, ".bashrc"), uid)
+	if err != nil {
+		return errors.Wrap(err, "read bash configuration file")
 	}
 
 	if action == checkAction {
 		return nil
 	}
 
-	env := []string{"HOME=" + home, "ZDOTDIR=" + layout.dotdir, "ZSH=" + layout.zshDir}
+	err = configureZsh(ctx, &layout, uid, run)
+	if err != nil {
+		return err
+	}
+
+	return errors.Wrap(bashrc.Write([]byte(bashrcWithGoPath(bashrc.Text())), 0644, true, nil), "write updated bash configuration")
+}
+
+func configureZsh(ctx context.Context, layout *zshLayout, uid uint32, run command.Runner) error {
+	env := []string{"HOME=" + layout.home, "ZDOTDIR=" + layout.dotdir, "ZSH=" + layout.zshDir}
 
 	verify := func(path string) error {
 		_, err := run(ctx, command.Spec{Name: zshBinary, Args: []string{"-f", "-n", path}, Env: env})
@@ -111,7 +125,7 @@ func configureZsh(ctx context.Context, home string, uid uint32, action string, r
 		return err
 	}
 
-	err = layout.checkCurrentConfig(ctx, run, env, verify)
+	err := layout.checkCurrentConfig(ctx, run, env, verify)
 	if err != nil {
 		return err
 	}
@@ -133,12 +147,28 @@ func configureZsh(ctx context.Context, home string, uid uint32, action string, r
 		return err
 	}
 
-	result, _, err := editZshrc(input, layout)
+	result, _, err := editZshrc(input, *layout)
 	if err != nil {
 		return errors.Wrapf(err, "%s", layout.rc.Path())
 	}
 
 	return errors.Wrap(layout.rc.Write([]byte(result), 0644, true, verify), "write updated zsh configuration")
+}
+
+func bashrcWithGoPath(input string) string {
+	const export = `export PATH="$PATH:$HOME/go/bin"`
+
+	for line := range strings.SplitSeq(input, "\n") {
+		if strings.TrimSpace(line) == export {
+			return input
+		}
+	}
+
+	if input != "" {
+		input = strings.TrimSuffix(input, "\n") + "\n\n"
+	}
+
+	return input + export + "\n"
 }
 
 func (layout *zshLayout) checkCurrentConfig(ctx context.Context, run command.Runner, env []string, verify func(string) error) error {

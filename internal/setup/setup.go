@@ -70,7 +70,7 @@ func apply(ctx context.Context, manager *apt.Manager, engine *docker.Installer, 
 		run  func() error
 	}{
 		{"Check package state and existing Docker installation", func() error { return checkExisting(ctx, manager, engine, log) }},
-		{"Check Oh My Zsh configuration paths", func() error { return zsh.Check(ctx, target, log) }},
+		{"Check Bash and Oh My Zsh configuration paths", func() error { return zsh.Check(ctx, target, log) }},
 		{"Prepare the hostname configuration", func() error {
 			change, err := hostname.Prepare(ctx, command.Run, name)
 			if err != nil {
@@ -83,7 +83,7 @@ func apply(ctx context.Context, manager *apt.Manager, engine *docker.Installer, 
 		}},
 		{"Install prerequisites", func() error { return installPrerequisites(ctx, manager) }},
 		{"Set hostname", func() error { return hostnameChange.Apply(ctx, command.Run) }},
-		{"Configure Oh My Zsh", func() error { return zsh.Configure(ctx, target, log) }},
+		{"Configure Bash and Oh My Zsh", func() error { return zsh.Configure(ctx, target, log) }},
 		{"Ensure Cron and Make are available", func() error { return host.EnsureTools(ctx, command.Run, manager) }},
 		{"Replace Docker Engine and Compose", func() error { return engine.Replace(ctx) }},
 		{"Verify package versions", func() error { return manager.VerifyPreserved(ctx) }},
